@@ -60,6 +60,7 @@ jobs:
             pahole \
             cpio \
             git \
+            wget \
             python3 \
             python3-pip \
             ccache \
@@ -93,7 +94,6 @@ jobs:
           mkdir -p ${{ env.OUT_DIR }}
           cp arch/arm64/configs/${{ steps.find_defconfig.outputs.defconfig }} ${{ env.OUT_DIR }}/.config
 
-          # Enable kexec if requested
           if [ "${{ env.ENABLE_KEXEC }}" = "true" ]; then
             cat >> ${{ env.OUT_DIR }}/.config << 'KEXEC_EOF'
 CONFIG_KEXEC=y
