@@ -1,0 +1,193 @@
+name: Build Kiev Kernel with Kexec
+
+on:
+  workflow_dispatch:
+    inputs:
+      defconfig:
+        description: 'Defconfig to use'
+        required: false
+        default: 'kiev_defconfig'
+      enable_kexec:
+        description: 'Enable kexec support'
+        required: false
+        type: boolean
+        default: true
+
+  push:
+    branches: [lineage-21]
+    paths:
+      - 'arch/arm64/configs/*kiev*'
+      - 'arch/arm64/boot/**'
+      - 'kernel/**'
+      - '.github/workflows/build-kiev-kernel.yml'
+
+  pull_request:
+    branches: [lineage-21]
+
+env:
+  KERNEL_DIR: ${{ github.workspace }}
+  OUT_DIR: ${{ github.workspace }}/out
+  DEFCONFIG: ${{ github.event.inputs.defconfig || 'kiev_defconfig' }}
+  ENABLE_KEXEC: ${{ github.event.inputs.enable_kexec || 'true' }}
+
+jobs:
+  build:
+    name: Build Kiev Kernel (ARM64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup build environment
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            build-essential \
+            bc \
+            bison \
+            flex \
+            libssl-dev \
+            libelf-dev \
+            libncurses5-dev \
+            libtinfo5 \
+            libtinfo-dev \
+            libncursesw5-dev \
+            dwarves \
+            pahole \
+            cpio \
+            git \
+            python3 \
+            python3-pip \
+            ccache \
+            lz4 \
+            zstd \
+            gcc-aarch64-linux-gnu \
+            device-tree-compiler
+
+      - name: Configure ccache
+        run: |
+          echo "USE_CCACHE=1" >> $GITHUB_ENV
+          echo "CCACHE_DIR=/tmp/ccache" >> $GITHUB_ENV
+          ccache -M 10G
+          ccache -z
+
+      - name: Find defconfig
+        id: find_defconfig
+        run: |
+          DEFCONFIG_FILE=$(find arch/arm64/configs -name "*kiev*" -name "*defconfig" | head -1 | xargs basename)
+          if [ -z "$DEFCONFIG_FILE" ]; then
+            echo "No kiev defconfig found!"
+            echo "Available configs:"
+            find arch/arm64/configs -name "*kiev*"
+            exit 1
+          fi
+          echo "defconfig=$DEFCONFIG_FILE" >> $GITHUB_OUTPUT
+          echo "Found defconfig: $DEFCONFIG_FILE"
+
+      - name: Prepare kernel config
+        run: |
+          mkdir -p ${{ env.OUT_DIR }}
+          cp arch/arm64/configs/${{ steps.find_defconfig.outputs.defconfig }} ${{ env.OUT_DIR }}/.config
+
+          # Enable kexec if requested
+          if [ "${{ env.ENABLE_KEXEC }}" = "true" ]; then
+            cat >> ${{ env.OUT_DIR }}/.config << 'KEXEC_EOF'
+CONFIG_KEXEC=y
+CONFIG_KEXEC_FILE=y
+CONFIG_CRASH_DUMP=y
+CONFIG_CRASH_CORE=y
+CONFIG_PROC_VMCORE=y
+CONFIG_CRASH_KERNEL=y
+CONFIG_RELOCATABLE=y
+KEXEC_EOF
+          fi
+
+      - name: Build kernel
+        run: |
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export CC=gcc
+          export KBUILD_BUILD_USER=github-actions
+          export KBUILD_BUILD_HOST=github-actions
+          export KBUILD_BUILD_TIMESTAMP=$(date -u +'%Y-%m-%d %H:%M:%S')
+          export USE_CCACHE=1
+          export CCACHE_DIR=/tmp/ccache
+
+          make O=out -j$(nproc) Image.gz dtbs 2>&1 | tee build.log
+
+      - name: Verify build artifacts
+        run: |
+          ls -la out/arch/arm64/boot/Image.gz
+          ls -la out/arch/arm64/boot/dts/qcom/
+          file out/arch/arm64/boot/Image.gz
+
+      - name: Upload kernel artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: kiev-kernel-${{ steps.find_defconfig.outputs.defconfig }}
+          path: |
+            out/arch/arm64/boot/Image.gz
+            out/arch/arm64/boot/dts/qcom/*.dtb
+            out/arch/arm64/boot/dts/qcom/**/*.dtb
+          retention-days: 30
+
+      - name: Create release (on tag)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v1
+        with:
+          files: |
+            out/arch/arm64/boot/Image.gz
+            out/arch/arm64/boot/dts/qcom/*.dtb
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  build-with-clang:
+    name: Build with Clang (Alternative)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    if: github.event_name == 'workflow_dispatch'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Clang toolchain
+        run: |
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo apt-key add -
+          echo "deb http://apt.llvm.org/jammy/ llvm-toolchain-jammy-19 main" | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update -qq
+          sudo apt-get install -y clang-19 lld-19 llvm-19
+
+      - name: Build with Clang
+        run: |
+          export ARCH=arm64
+          export SUBARCH=arm64
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export CC=clang-19
+          export LD=ld.lld-19
+          export KBUILD_BUILD_USER=github-actions
+          export KBUILD_BUILD_HOST=github-actions
+          export KBUILD_BUILD_TIMESTAMP=$(date -u +'%Y-%m-%d %H:%M:%S')
+
+          make O=out \
+            ARCH=arm64 \
+            CC=clang-19 \
+            LD=ld.lld-19 \
+            HOSTCC=clang-19 \
+            HOSTLD=ld.lld-19 \
+            -j$(nproc) Image.gz dtbs 2>&1 | tee build_clang.log
+
+      - name: Upload Clang artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: kiev-kernel-clang
+          path: |
+            out/arch/arm64/boot/Image.gz
+            out/arch/arm64/boot/dts/qcom/*.dtb
+          retention-days: 7
