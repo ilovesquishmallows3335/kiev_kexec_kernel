@@ -164,15 +164,29 @@ jobs:
           export USE_CCACHE=1
           export CCACHE_DIR=/tmp/ccache
 
-          # Build with verbose output on failure
-          if ! make O=../out -j$(nproc) Image.gz dtbs 2>&1 | tee ../build.log; then
-            echo "=== BUILD FAILED - Last 200 lines of build.log ==="
-            tail -200 ../build.log
-            echo "=== Checking for common issues ==="
-            # Check for common issues
-            grep -i "error\|undefined\|missing\|not found" ../build.log | head -20 || true
+          # Build with verbose output, continue on errors to see all failures
+          set +e
+          make O=../out -j$(nproc) V=1 -k Image.gz dtbs 2>&1 | tee ../build.log
+          BUILD_RESULT=$?
+          set -e
+
+          if [ $BUILD_RESULT -ne 0 ]; then
+            echo "=== BUILD FAILED - Last 2000 lines of build.log ==="
+            tail -2000 ../build.log
+            echo "=== Searching for actual errors ==="
+            grep -B10 -A5 -i "error:" ../build.log | head -200 || true
+            echo "=== Checking for specific error patterns ==="
+            grep -i "error:" ../build.log | head -100 || true
             exit 1
           fi
+
+      - name: Upload full build log (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-failed
+          path: kernel/build.log
+          retention-days: 7
 
       - name: Verify build artifacts
         run: |
@@ -300,12 +314,20 @@ jobs:
             LD=ld.lld-19 \
             HOSTCC=clang-19 \
             HOSTLD=ld.lld-19 \
-            -j$(nproc) Image.gz dtbs 2>&1 | tee ../build_clang.log; then
-            echo "=== BUILD FAILED - Last 200 lines of build_clang.log ==="
-            tail -200 ../build_clang.log
-            grep -i "error\|undefined\|missing\|not found" ../build_clang.log | head -20 || true
+            -j$(nproc) V=1 -k Image.gz dtbs 2>&1 | tee ../build_clang.log; then
+            echo "=== BUILD FAILED - Last 2000 lines of build_clang.log ==="
+            tail -2000 ../build_clang.log
+            grep -B10 -A5 -i "error:" ../build_clang.log | head -200 || true
             exit 1
           fi
+
+      - name: Upload full build log (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-clang-log-failed
+          path: kernel/build_clang.log
+          retention-days: 7
 
       - name: Upload Clang artifacts
         uses: actions/upload-artifact@v4
