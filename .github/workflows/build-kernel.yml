@@ -95,15 +95,13 @@ jobs:
           cp arch/arm64/configs/${{ steps.find_defconfig.outputs.defconfig }} ${{ env.OUT_DIR }}/.config
 
           if [ "${{ env.ENABLE_KEXEC }}" = "true" ]; then
-            cat >> ${{ env.OUT_DIR }}/.config << 'KEXEC_EOF'
-CONFIG_KEXEC=y
-CONFIG_KEXEC_FILE=y
-CONFIG_CRASH_DUMP=y
-CONFIG_CRASH_CORE=y
-CONFIG_PROC_VMCORE=y
-CONFIG_CRASH_KERNEL=y
-CONFIG_RELOCATABLE=y
-KEXEC_EOF
+            echo "CONFIG_KEXEC=y" >> ${{ env.OUT_DIR }}/.config
+            echo "CONFIG_KEXEC_FILE=y" >> ${{ env.OUT_DIR }}/.config
+            echo "CONFIG_CRASH_DUMP=y" >> ${{ env.OUT_DIR }}/.config
+            echo "CONFIG_CRASH_CORE=y" >> ${{ env.OUT_DIR }}/.config
+            echo "CONFIG_PROC_VMCORE=y" >> ${{ env.OUT_DIR }}/.config
+            echo "CONFIG_CRASH_KERNEL=y" >> ${{ env.OUT_DIR }}/.config
+            echo "CONFIG_RELOCATABLE=y" >> ${{ env.OUT_DIR }}/.config
           fi
 
       - name: Build kernel
