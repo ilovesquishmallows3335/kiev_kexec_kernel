@@ -42,6 +42,13 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Verify checkout
+        run: |
+          ls -la
+          echo "Workspace: $PWD"
+          find . -name "Makefile" -type f | head -5
+          test -d arch/arm64/configs && echo "arch/arm64/configs exists" || echo "arch/arm64/configs MISSING"
+
       - name: Setup build environment
         run: |
           sudo apt-get update -qq
@@ -77,11 +84,11 @@ jobs:
       - name: Find defconfig
         id: find_defconfig
         run: |
-          DEFCONFIG_FILE=$(find arch/arm64/configs -name "*kiev*" -name "*defconfig" | head -1 | xargs basename)
+          DEFCONFIG_FILE=$(find arch/arm64/configs -name "*kiev*" -name "*defconfig" 2>/dev/null | head -1 | xargs basename)
           if [ -z "$DEFCONFIG_FILE" ]; then
             echo "No kiev defconfig found!"
             echo "Available configs:"
-            find arch/arm64/configs -name "*kiev*"
+            find arch/arm64/configs -name "*kiev*" 2>/dev/null || echo "arch/arm64/configs not found"
             exit 1
           fi
           echo "defconfig=$DEFCONFIG_FILE" >> $GITHUB_OUTPUT
@@ -102,7 +109,7 @@ jobs:
             echo "CONFIG_RELOCATABLE=y" >> ${{ env.OUT_DIR }}/.config
           fi
 
-      - name: Build kernel
+      - name: Build kernel (GCC)
         run: |
           export ARCH=arm64
           export SUBARCH=arm64
@@ -150,8 +157,15 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
 
     steps:
-      - name: Checkout
+      - name: Checkout kernel source
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify checkout
+        run: |
+          ls -la
+          echo "Workspace: $PWD"
 
       - name: Install Clang toolchain
         run: |
