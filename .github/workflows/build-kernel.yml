@@ -42,12 +42,29 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Verify checkout
+      - name: Verify checkout & find defconfig
+        id: find_defconfig
         run: |
-          ls -la
-          echo "Workspace: $PWD"
+          echo "=== Repository structure ==="
           find . -name "Makefile" -type f | head -5
-          test -d arch/arm64/configs && echo "arch/arm64/configs exists" || echo "arch/arm64/configs MISSING"
+          echo "=== Looking for defconfigs ==="
+          find . -path "*/configs/*kiev*defconfig" -type f 2>/dev/null | head -10
+
+          # Try multiple locations for defconfig
+          DEFCONFIG_FILE=$(find . -path "*/configs/*kiev*defconfig" -type f 2>/dev/null | head -1 | xargs -r basename)
+
+          if [ -z "$DEFCONFIG_FILE" ]; then
+            echo "No kiev defconfig found in standard locations"
+            echo "=== Searching all defconfigs ==="
+            find . -name "*defconfig" -type f 2>/dev/null | head -20
+            echo "=== Checking common locations ==="
+            ls -la arch/arm64/configs/ 2>/dev/null || echo "arch/arm64/configs not found"
+            ls -la arch/arm64/configs/vendor/ 2>/dev/null || echo "vendor configs not found"
+            exit 1
+          fi
+
+          echo "defconfig=$DEFCONFIG_FILE" >> $GITHUB_OUTPUT
+          echo "Found defconfig: $DEFCONFIG_FILE"
 
       - name: Setup build environment
         run: |
@@ -81,32 +98,30 @@ jobs:
           ccache -M 10G
           ccache -z
 
-      - name: Find defconfig
-        id: find_defconfig
-        run: |
-          DEFCONFIG_FILE=$(find arch/arm64/configs -name "*kiev*" -name "*defconfig" 2>/dev/null | head -1 | xargs basename)
-          if [ -z "$DEFCONFIG_FILE" ]; then
-            echo "No kiev defconfig found!"
-            echo "Available configs:"
-            find arch/arm64/configs -name "*kiev*" 2>/dev/null || echo "arch/arm64/configs not found"
-            exit 1
-          fi
-          echo "defconfig=$DEFCONFIG_FILE" >> $GITHUB_OUTPUT
-          echo "Found defconfig: $DEFCONFIG_FILE"
-
       - name: Prepare kernel config
         run: |
-          mkdir -p ${{ env.OUT_DIR }}
-          cp arch/arm64/configs/${{ steps.find_defconfig.outputs.defconfig }} ${{ env.OUT_DIR }}/.config
+          mkdir -p out
+          DEFCONFIG="${{ steps.find_defconfig.outputs.defconfig }}"
+          echo "Using defconfig: $DEFCONFIG"
+
+          # Find the actual path of the defconfig
+          DEFCONFIG_PATH=$(find . -name "$DEFCONFIG" -type f 2>/dev/null | head -1)
+          if [ -z "$DEFCONFIG_PATH" ]; then
+            echo "ERROR: Could not find defconfig file: $DEFCONFIG"
+            exit 1
+          fi
+          echo "Defconfig path: $DEFCONFIG_PATH"
+
+          cp "$DEFCONFIG_PATH" out/.config
 
           if [ "${{ env.ENABLE_KEXEC }}" = "true" ]; then
-            echo "CONFIG_KEXEC=y" >> ${{ env.OUT_DIR }}/.config
-            echo "CONFIG_KEXEC_FILE=y" >> ${{ env.OUT_DIR }}/.config
-            echo "CONFIG_CRASH_DUMP=y" >> ${{ env.OUT_DIR }}/.config
-            echo "CONFIG_CRASH_CORE=y" >> ${{ env.OUT_DIR }}/.config
-            echo "CONFIG_PROC_VMCORE=y" >> ${{ env.OUT_DIR }}/.config
-            echo "CONFIG_CRASH_KERNEL=y" >> ${{ env.OUT_DIR }}/.config
-            echo "CONFIG_RELOCATABLE=y" >> ${{ env.OUT_DIR }}/.config
+            echo "CONFIG_KEXEC=y" >> out/.config
+            echo "CONFIG_KEXEC_FILE=y" >> out/.config
+            echo "CONFIG_CRASH_DUMP=y" >> out/.config
+            echo "CONFIG_CRASH_CORE=y" >> out/.config
+            echo "CONFIG_PROC_VMCORE=y" >> out/.config
+            echo "CONFIG_CRASH_KERNEL=y" >> out/.config
+            echo "CONFIG_RELOCATABLE=y" >> out/.config
           fi
 
       - name: Build kernel (GCC)
@@ -162,17 +177,54 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Verify checkout
+      - name: Verify checkout & find defconfig
+        id: find_defconfig
         run: |
-          ls -la
-          echo "Workspace: $PWD"
+          echo "=== Repository structure ==="
+          find . -name "Makefile" -type f | head -5
+          echo "=== Looking for defconfigs ==="
+          find . -path "*/configs/*kiev*defconfig" -type f 2>/dev/null | head -10
 
-      - name: Install Clang toolchain
+          DEFCONFIG_FILE=$(find . -path "*/configs/*kiev*defconfig" -type f 2>/dev/null | head -1 | xargs -r basename)
+
+          if [ -z "$DEFCONFIG_FILE" ]; then
+            echo "No kiev defconfig found!"
+            find . -name "*defconfig" -type f 2>/dev/null | head -20
+            exit 1
+          fi
+
+          echo "defconfig=$DEFCONFIG_FILE" >> $GITHUB_OUTPUT
+          echo "Found defconfig: $DEFCONFIG_FILE"
+
+      - name: Setup build environment
         run: |
           wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor | sudo tee /usr/share/keyrings/llvm-snapshot.gpg > /dev/null
           echo "deb [signed-by=/usr/share/keyrings/llvm-snapshot.gpg] http://apt.llvm.org/jammy/ llvm-toolchain-jammy-19 main" | sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update -qq
-          sudo apt-get install -y clang-19 lld-19 llvm-19
+          sudo apt-get install -y clang-19 lld-19 llvm-19 gcc-aarch64-linux-gnu device-tree-compiler
+
+      - name: Prepare kernel config
+        run: |
+          mkdir -p out
+          DEFCONFIG="${{ steps.find_defconfig.outputs.defconfig }}"
+          echo "Using defconfig: $DEFCONFIG"
+
+          DEFCONFIG_PATH=$(find . -name "$DEFCONFIG" -type f 2>/dev/null | head -1)
+          if [ -z "$DEFCONFIG_PATH" ]; then
+            echo "ERROR: Could not find defconfig file: $DEFCONFIG"
+            exit 1
+          fi
+          echo "Defconfig path: $DEFCONFIG_PATH"
+
+          cp "$DEFCONFIG_PATH" out/.config
+
+          echo "CONFIG_KEXEC=y" >> out/.config
+          echo "CONFIG_KEXEC_FILE=y" >> out/.config
+          echo "CONFIG_CRASH_DUMP=y" >> out/.config
+          echo "CONFIG_CRASH_CORE=y" >> out/.config
+          echo "CONFIG_PROC_VMCORE=y" >> out/.config
+          echo "CONFIG_CRASH_KERNEL=y" >> out/.config
+          echo "CONFIG_RELOCATABLE=y" >> out/.config
 
       - name: Build with Clang
         run: |
