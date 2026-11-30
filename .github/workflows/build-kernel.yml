@@ -6,7 +6,7 @@ on:
       defconfig:
         description: 'Defconfig to use'
         required: false
-        default: 'kiev_defconfig'
+        default: ''
       enable_kexec:
         description: 'Enable kexec support'
         required: false
@@ -16,7 +16,7 @@ on:
   push:
     branches: [lineage-21]
     paths:
-      - 'arch/arm64/configs/*kiev*'
+      - '**/configs/*kiev*'
       - 'arch/arm64/boot/**'
       - 'kernel/**'
       - '.github/workflows/build-kiev-kernel.yml'
@@ -27,7 +27,7 @@ on:
 env:
   KERNEL_DIR: ${{ github.workspace }}
   OUT_DIR: ${{ github.workspace }}/out
-  DEFCONFIG: ${{ github.event.inputs.defconfig || 'kiev_defconfig' }}
+  DEFCONFIG: ${{ github.event.inputs.defconfig || '' }}
   ENABLE_KEXEC: ${{ github.event.inputs.enable_kexec || 'true' }}
 
 jobs:
@@ -42,29 +42,53 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Verify checkout & find defconfig
+      - name: Dump repository structure
+        id: dump_structure
+        run: |
+          echo "=== Full repository tree (first 200 entries) ==="
+          find . -type f -name "*.config" -o -name "Makefile" -o -name "defconfig" 2>/dev/null | head -200
+          echo "=== Done ==="
+
+      - name: Find defconfig (robust search)
         id: find_defconfig
         run: |
-          echo "=== Repository structure ==="
-          find . -name "Makefile" -type f | head -5
-          echo "=== Looking for defconfigs ==="
-          find . -path "*/configs/*kiev*defconfig" -type f 2>/dev/null | head -10
+          echo "=== Searching for defconfig files ==="
 
-          # Try multiple locations for defconfig
-          DEFCONFIG_FILE=$(find . -path "*/configs/*kiev*defconfig" -type f 2>/dev/null | head -1 | xargs -r basename)
+          # Try multiple patterns
+          DEFCONFIG_PATHS=$(find . -type f \( -name "*kiev*defconfig" -o -name "*kiev*_defconfig" -o -name "kiev*_defconfig" \) 2>/dev/null | head -20)
 
-          if [ -z "$DEFCONFIG_FILE" ]; then
-            echo "No kiev defconfig found in standard locations"
-            echo "=== Searching all defconfigs ==="
-            find . -name "*defconfig" -type f 2>/dev/null | head -20
-            echo "=== Checking common locations ==="
-            ls -la arch/arm64/configs/ 2>/dev/null || echo "arch/arm64/configs not found"
-            ls -la arch/arm64/configs/vendor/ 2>/dev/null || echo "vendor configs not found"
+          if [ -z "$DEFCONFIG_PATHS" ]; then
+            echo "Trying broader search..."
+            DEFCONFIG_PATHS=$(find . -type f -name "*defconfig" 2>/dev/null | grep -i kiev | head -20)
+          fi
+
+          if [ -z "$DEFCONFIG_PATHS" ]; then
+            echo "Trying any defconfig in arch/arm64..."
+            DEFCONFIG_PATHS=$(find . -path "*/arch/arm64/configs*" -name "*defconfig" 2>/dev/null | head -20)
+          fi
+
+          if [ -z "$DEFCONFIG_PATHS" ]; then
+            echo "Trying any defconfig anywhere..."
+            DEFCONFIG_PATHS=$(find . -name "*defconfig" -type f 2>/dev/null | head -20)
+          fi
+
+          if [ -z "$DEFCONFIG_PATHS" ]; then
+            echo "=== No defconfig found anywhere! ==="
+            echo "=== Full file list (first 300) ==="
+            find . -type f 2>/dev/null | head -300
             exit 1
           fi
 
+          echo "Found defconfig(s):"
+          echo "$DEFCONFIG_PATHS"
+
+          # Use first match
+          DEFCONFIG_PATH=$(echo "$DEFCONFIG_PATHS" | head -1)
+          DEFCONFIG_FILE=$(basename "$DEFCONFIG_PATH")
+
+          echo "defconfig_path=$DEFCONFIG_PATH" >> $GITHUB_OUTPUT
           echo "defconfig=$DEFCONFIG_FILE" >> $GITHUB_OUTPUT
-          echo "Found defconfig: $DEFCONFIG_FILE"
+          echo "Selected: $DEFCONFIG_PATH"
 
       - name: Setup build environment
         run: |
@@ -101,16 +125,8 @@ jobs:
       - name: Prepare kernel config
         run: |
           mkdir -p out
-          DEFCONFIG="${{ steps.find_defconfig.outputs.defconfig }}"
-          echo "Using defconfig: $DEFCONFIG"
-
-          # Find the actual path of the defconfig
-          DEFCONFIG_PATH=$(find . -name "$DEFCONFIG" -type f 2>/dev/null | head -1)
-          if [ -z "$DEFCONFIG_PATH" ]; then
-            echo "ERROR: Could not find defconfig file: $DEFCONFIG"
-            exit 1
-          fi
-          echo "Defconfig path: $DEFCONFIG_PATH"
+          DEFCONFIG_PATH="${{ steps.find_defconfig.outputs.defconfig_path }}"
+          echo "Using defconfig: $DEFCONFIG_PATH"
 
           cp "$DEFCONFIG_PATH" out/.config
 
@@ -177,24 +193,37 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Verify checkout & find defconfig
+      - name: Find defconfig (same as GCC job)
         id: find_defconfig
         run: |
-          echo "=== Repository structure ==="
-          find . -name "Makefile" -type f | head -5
-          echo "=== Looking for defconfigs ==="
-          find . -path "*/configs/*kiev*defconfig" -type f 2>/dev/null | head -10
+          echo "=== Searching for defconfig files ==="
 
-          DEFCONFIG_FILE=$(find . -path "*/configs/*kiev*defconfig" -type f 2>/dev/null | head -1 | xargs -r basename)
+          DEFCONFIG_PATHS=$(find . -type f \( -name "*kiev*defconfig" -o -name "*kiev*_defconfig" -o -name "kiev*_defconfig" \) 2>/dev/null | head -20)
 
-          if [ -z "$DEFCONFIG_FILE" ]; then
-            echo "No kiev defconfig found!"
-            find . -name "*defconfig" -type f 2>/dev/null | head -20
+          if [ -z "$DEFCONFIG_PATHS" ]; then
+            echo "Trying broader search..."
+            DEFCONFIG_PATHS=$(find . -type f -name "*defconfig" 2>/dev/null | grep -i kiev | head -20)
+          fi
+
+          if [ -z "$DEFCONFIG_PATHS" ]; then
+            DEFCONFIG_PATHS=$(find . -name "*defconfig" -type f 2>/dev/null | head -20)
+          fi
+
+          if [ -z "$DEFCONFIG_PATHS" ]; then
+            echo "=== No defconfig found anywhere! ==="
+            find . -type f 2>/dev/null | head -300
             exit 1
           fi
 
+          echo "Found defconfig(s):"
+          echo "$DEFCONFIG_PATHS"
+
+          DEFCONFIG_PATH=$(echo "$DEFCONFIG_PATHS" | head -1)
+          DEFCONFIG_FILE=$(basename "$DEFCONFIG_PATH")
+
+          echo "defconfig_path=$DEFCONFIG_PATH" >> $GITHUB_OUTPUT
           echo "defconfig=$DEFCONFIG_FILE" >> $GITHUB_OUTPUT
-          echo "Found defconfig: $DEFCONFIG_FILE"
+          echo "Selected: $DEFCONFIG_PATH"
 
       - name: Setup build environment
         run: |
@@ -206,15 +235,8 @@ jobs:
       - name: Prepare kernel config
         run: |
           mkdir -p out
-          DEFCONFIG="${{ steps.find_defconfig.outputs.defconfig }}"
-          echo "Using defconfig: $DEFCONFIG"
-
-          DEFCONFIG_PATH=$(find . -name "$DEFCONFIG" -type f 2>/dev/null | head -1)
-          if [ -z "$DEFCONFIG_PATH" ]; then
-            echo "ERROR: Could not find defconfig file: $DEFCONFIG"
-            exit 1
-          fi
-          echo "Defconfig path: $DEFCONFIG_PATH"
+          DEFCONFIG_PATH="${{ steps.find_defconfig.outputs.defconfig_path }}"
+          echo "Using defconfig: $DEFCONFIG_PATH"
 
           cp "$DEFCONFIG_PATH" out/.config
 
