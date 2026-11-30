@@ -37,7 +37,7 @@ jobs:
   build:
     name: Build Kiev Kernel (ARM64)
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
 
     steps:
       - name: Checkout kernel source
@@ -138,6 +138,9 @@ jobs:
 
           cp "$DEFCONFIG_PATH" ../out/.config
 
+          # Run olddefconfig to set any new config options to defaults
+          make O=../out ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+
           if [ "${{ env.ENABLE_KEXEC }}" = "true" ]; then
             echo "CONFIG_KEXEC=y" >> ../out/.config
             echo "CONFIG_KEXEC_FILE=y" >> ../out/.config
@@ -163,8 +166,11 @@ jobs:
 
           # Build with verbose output on failure
           if ! make O=../out -j$(nproc) Image.gz dtbs 2>&1 | tee ../build.log; then
-            echo "=== BUILD FAILED - Last 100 lines of build.log ==="
-            tail -100 ../build.log
+            echo "=== BUILD FAILED - Last 200 lines of build.log ==="
+            tail -200 ../build.log
+            echo "=== Checking for common issues ==="
+            # Check for common issues
+            grep -i "error\|undefined\|missing\|not found" ../build.log | head -20 || true
             exit 1
           fi
 
@@ -198,7 +204,7 @@ jobs:
   build-with-clang:
     name: Build with Clang (Alternative)
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
     if: github.event_name == 'workflow_dispatch'
 
     steps:
@@ -265,6 +271,9 @@ jobs:
 
           cp "$DEFCONFIG_PATH" ../out/.config
 
+          # Run olddefconfig to set any new config options to defaults
+          make O=../out ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+
           echo "CONFIG_KEXEC=y" >> ../out/.config
           echo "CONFIG_KEXEC_FILE=y" >> ../out/.config
           echo "CONFIG_CRASH_DUMP=y" >> ../out/.config
@@ -292,8 +301,9 @@ jobs:
             HOSTCC=clang-19 \
             HOSTLD=ld.lld-19 \
             -j$(nproc) Image.gz dtbs 2>&1 | tee ../build_clang.log; then
-            echo "=== BUILD FAILED - Last 100 lines of build_clang.log ==="
-            tail -100 ../build_clang.log
+            echo "=== BUILD FAILED - Last 200 lines of build_clang.log ==="
+            tail -200 ../build_clang.log
+            grep -i "error\|undefined\|missing\|not found" ../build_clang.log | head -20 || true
             exit 1
           fi
 
