@@ -53,8 +53,6 @@ jobs:
             libssl-dev \
             libelf-dev \
             libncurses5-dev \
-            libtinfo5 \
-            libtinfo-dev \
             libncursesw5-dev \
             dwarves \
             pahole \
@@ -157,8 +155,8 @@ jobs:
 
       - name: Install Clang toolchain
         run: |
-          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo apt-key add -
-          echo "deb http://apt.llvm.org/jammy/ llvm-toolchain-jammy-19 main" | sudo tee /etc/apt/sources.list.d/llvm.list
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor | sudo tee /usr/share/keyrings/llvm-snapshot.gpg > /dev/null
+          echo "deb [signed-by=/usr/share/keyrings/llvm-snapshot.gpg] http://apt.llvm.org/jammy/ llvm-toolchain-jammy-19 main" | sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update -qq
           sudo apt-get install -y clang-19 lld-19 llvm-19
 
