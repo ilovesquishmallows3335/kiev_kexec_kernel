@@ -23,7 +23,7 @@ on:
       gcc_version:
         description: 'GCC version to use (12, 11, 10)'
         required: false
-        default: '12'
+        default: '11'
 
   push:
     branches: [lineage-21]
@@ -103,7 +103,7 @@ jobs:
 
       - name: Setup build environment
         run: |
-          GCC_VERSION="${{ github.event.inputs.gcc_version || '12' }}"
+          GCC_VERSION="${{ github.event.inputs.gcc_version || '11' }}"
           echo "Installing GCC $GCC_VERSION..."
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
@@ -134,6 +134,55 @@ jobs:
             sudo update-alternatives --install /usr/bin/aarch64-linux-gnu-gcc aarch64-linux-gnu-gcc /usr/bin/aarch64-linux-gnu-gcc-${GCC_VERSION} 100
             sudo update-alternatives --install /usr/bin/aarch64-linux-gnu-g++ aarch64-linux-gnu-g++ /usr/bin/aarch64-linux-gnu-g++-${GCC_VERSION} 100
           fi
+
+      - name: Configure ccache
+        run: |
+          echo "USE_CCACHE=1" >> $GITHUB_ENV
+          echo "CCACHE_DIR=/tmp/ccache" >> $GITHUB_ENV
+          ccache -M 10G
+          ccache -z
+
+      - name: Find defconfig (robust search)
+        id: find_defconfig
+        working-directory: kernel
+        run: |
+          echo "=== Searching for defconfig files ==="
+
+          # Try multiple patterns
+          DEFCONFIG_PATHS=$(find . -type f \( -name "*kiev*defconfig" -o -name "*kiev*_defconfig" -o -name "kiev*_defconfig" \) 2>/dev/null | head -20)
+
+          if [ -z "$DEFCONFIG_PATHS" ]; then
+            echo "Trying broader search..."
+            DEFCONFIG_PATHS=$(find . -type f -name "*defconfig" 2>/dev/null | grep -i kiev | head -20)
+          fi
+
+          if [ -z "$DEFCONFIG_PATHS" ]; then
+            echo "Trying any defconfig in arch/arm64..."
+            DEFCONFIG_PATHS=$(find . -path "*/arch/arm64/configs*" -name "*defconfig" 2>/dev/null | head -20)
+          fi
+
+          if [ -z "$DEFCONFIG_PATHS" ]; then
+            echo "Trying any defconfig anywhere..."
+            DEFCONFIG_PATHS=$(find . -name "*defconfig" -type f 2>/dev/null | head -20)
+          fi
+
+          if [ -z "$DEFCONFIG_PATHS" ]; then
+            echo "=== No defconfig found anywhere! ==="
+            echo "=== Full file list (first 300) ==="
+            find . -type f 2>/dev/null | head -300
+            exit 1
+          fi
+
+          echo "Found defconfig(s):"
+          echo "$DEFCONFIG_PATHS"
+
+          # Use first match
+          DEFCONFIG_PATH=$(echo "$DEFCONFIG_PATHS" | head -1)
+          DEFCONFIG_FILE=$(basename "$DEFCONFIG_PATH")
+
+          echo "defconfig_path=$DEFCONFIG_PATH" >> $GITHUB_OUTPUT
+          echo "defconfig=$DEFCONFIG_FILE" >> $GITHUB_OUTPUT
+          echo "Selected: $DEFCONFIG_PATH"
 
       - name: Configure ccache
         run: |
@@ -177,19 +226,30 @@ jobs:
           export USE_CCACHE=1
           export CCACHE_DIR=/tmp/ccache
 
-          # Build with verbose output, continue on errors to see all failures
+          # Build with single job first to see errors clearly, then parallel
           set +e
-          make O=../out -j$(nproc) V=1 -k Image.gz dtbs 2>&1 | tee ../build.log
+          make O=../out -j1 V=1 Image.gz dtbs 2>&1 | tee ../build.log
           BUILD_RESULT=$?
+          if [ $BUILD_RESULT -eq 0 ]; then
+            # If single-threaded succeeds, do parallel build for dtbs
+            make O=../out -j$(nproc) V=1 dtbs 2>&1 | tee -a ../build.log
+            BUILD_RESULT=$?
+          fi
           set -e
 
           if [ $BUILD_RESULT -ne 0 ]; then
-            echo "=== BUILD FAILED - Last 2000 lines of build.log ==="
-            tail -2000 ../build.log
-            echo "=== Searching for actual errors ==="
-            grep -B10 -A5 -i "error:" ../build.log | head -200 || true
-            echo "=== Checking for specific error patterns ==="
-            grep -i "error:" ../build.log | head -100 || true
+            echo "=== BUILD FAILED - Last 3000 lines of build.log ==="
+            tail -3000 ../build.log
+            echo "=== Searching for FIRST error ==="
+            FIRST_ERROR=$(grep -n -m1 -i "error:" ../build.log | head -1 | cut -d: -f1)
+            if [ -n "$FIRST_ERROR" ]; then
+              START=$((FIRST_ERROR - 50))
+              [ $START -lt 1 ] && START=1
+              echo "=== FIRST ERROR (lines $START-$((FIRST_ERROR+30))) ==="
+              sed -n "${START},$((FIRST_ERROR+30))p" ../build.log
+            else
+              grep -i -E "error:|undefined reference|implicit declaration|missing|not found" ../build.log | head -30 || true
+            fi
             exit 1
           fi
 
@@ -242,6 +302,52 @@ jobs:
           ref: ${{ github.event.inputs.kernel_branch || 'lineage-21' }}
           fetch-depth: 0
           path: kernel
+
+      - name: Find defconfig (robust search)
+        id: find_defconfig_clang
+        working-directory: kernel
+        run: |
+          echo "=== Searching for defconfig files ==="
+
+          DEFCONFIG_PATHS=$(find . -type f \( -name "*kiev*defconfig" -o -name "*kiev*_defconfig" -o -name "kiev*_defconfig" \) 2>/dev/null | head -20)
+
+          if [ -z "$DEFCONFIG_PATHS" ]; then
+            echo "Trying broader search..."
+            DEFCONFIG_PATHS=$(find . -type f -name "*defconfig" 2>/dev/null | grep -i kiev | head -20)
+          fi
+
+          if [ -z "$DEFCONFIG_PATHS" ]; then
+            echo "Trying any defconfig in arch/arm64..."
+            DEFCONFIG_PATHS=$(find . -path "*/arch/arm64/configs*" -name "*defconfig" 2>/dev/null | head -20)
+          fi
+
+          if [ -z "$DEFCONFIG_PATHS" ]; then
+            echo "Trying any defconfig anywhere..."
+            DEFCONFIG_PATHS=$(find . -name "*defconfig" -type f 2>/dev/null | head -20)
+          fi
+
+          if [ -z "$DEFCONFIG_PATHS" ]; then
+            echo "=== No defconfig found anywhere! ==="
+            find . -type f 2>/dev/null | head -300
+            exit 1
+          fi
+
+          echo "Found defconfig(s):"
+          echo "$DEFCONFIG_PATHS"
+
+          DEFCONFIG_PATH=$(echo "$DEFCONFIG_PATHS" | head -1)
+          DEFCONFIG_FILE=$(basename "$DEFCONFIG_PATH")
+
+          echo "defconfig_path=$DEFCONFIG_PATH" >> $GITHUB_OUTPUT
+          echo "defconfig=$DEFCONFIG_FILE" >> $GITHUB_OUTPUT
+          echo "Selected: $DEFCONFIG_PATH"
+
+      - name: Setup build environment
+        run: |
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor | sudo tee /usr/share/keyrings/llvm-snapshot.gpg > /dev/null
+          echo "deb [signed-by=/usr/share/keyrings/llvm-snapshot.gpg] http://apt.llvm.org/jammy/ llvm-toolchain-jammy-19 main" | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update -qq
+          sudo apt-get install -y clang-19 lld-19 llvm-19 gcc-aarch64-linux-gnu device-tree-compiler
 
       - name: Find defconfig (robust search)
         id: find_defconfig_clang
