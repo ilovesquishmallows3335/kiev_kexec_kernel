@@ -161,7 +161,12 @@ jobs:
           export USE_CCACHE=1
           export CCACHE_DIR=/tmp/ccache
 
-          make O=../out -j$(nproc) Image.gz dtbs 2>&1 | tee ../build.log
+          # Build with verbose output on failure
+          if ! make O=../out -j$(nproc) Image.gz dtbs 2>&1 | tee ../build.log; then
+            echo "=== BUILD FAILED - Last 100 lines of build.log ==="
+            tail -100 ../build.log
+            exit 1
+          fi
 
       - name: Verify build artifacts
         run: |
@@ -280,13 +285,17 @@ jobs:
           export KBUILD_BUILD_HOST=github-actions
           export KBUILD_BUILD_TIMESTAMP=$(date -u +'%Y-%m-%d %H:%M:%S')
 
-          make O=../out \
+          if ! make O=../out \
             ARCH=arm64 \
             CC=clang-19 \
             LD=ld.lld-19 \
             HOSTCC=clang-19 \
             HOSTLD=ld.lld-19 \
-            -j$(nproc) Image.gz dtbs 2>&1 | tee ../build_clang.log
+            -j$(nproc) Image.gz dtbs 2>&1 | tee ../build_clang.log; then
+            echo "=== BUILD FAILED - Last 100 lines of build_clang.log ==="
+            tail -100 ../build_clang.log
+            exit 1
+          fi
 
       - name: Upload Clang artifacts
         uses: actions/upload-artifact@v4
